@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <link rel="stylesheet" href="https://ssl.gstatic.com/docs/script/css/add-ons1.css">
+  <style>
+    body { padding: 12px; }
+    label { display: block; margin: 12px 0 4px; }
+    input[type=text], input[type=datetime-local] { width: 100%; box-sizing: border-box; }
+    button { width: 100%; height: auto; min-height: 29px; white-space: normal; }
+    .toggle { display: flex; align-items: center; gap: 8px; margin: 16px 0 4px; }
+    .switch { position: relative; width: 36px; height: 20px; margin: 0; }
+    .switch input { opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+    .slider { position: absolute; inset: 0; border-radius: 10px; background: #bbb; pointer-events: none; }
+    .slider::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px;
+                     border-radius: 50%; background: #fff; transition: transform .15s; }
+    input:checked + .slider { background: #188038; }
+    input:checked + .slider::after { transform: translateX(16px); }
+    input:focus-visible + .slider { outline: 2px solid #1a73e8; }
+    #message { color: #c5221f; margin-top: 8px; white-space: pre-wrap; }
+    .note { margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <button id="update" class="action" disabled>Aktualizuj dane za bieżący okres</button>
+
+  <div class="toggle">
+    <span class="switch">
+      <input type="checkbox" id="enabled" aria-label="Automatyczne pobieranie" disabled>
+      <span class="slider"></span>
+    </span>
+    <b id="toggleText">OFF</b>
+  </div>
+
+  <label for="keysRange">Zakres indeksów</label>
+  <input type="text" id="keysRange" placeholder="Arkusz1!A2:A100">
+
+  <label for="valuesRange">Zakres wartości</label>
+  <input type="text" id="valuesRange" placeholder="Arkusz1!B2:B100">
+
+  <label for="firstAttempt">Data pierwszej próby odczytania danych za kolejny miesiąc</label>
+  <input type="datetime-local" id="firstAttempt">
+  <div class="gray" id="timeZone"></div>
+
+  <div class="note" id="schedule"></div>
+  <div class="note gray" id="lastResult"></div>
+  <div id="message" role="alert"></div>
+
+  <script>
+    var $ = function (id) { return document.getElementById(id); };
+    var state = null;
+
+    function formatDate(wallTime) {
+      return wallTime.replace('T', ' ');
+    }
+
+    function render(newState) {
+      state = newState;
+      $('update').textContent = 'Aktualizuj dane za bieżący okres (' + state.currentPeriod + ')';
+      $('enabled').checked = state.enabled;
+      $('toggleText').textContent = state.enabled ? 'ON' : 'OFF';
+      $('keysRange').value = state.keysRange;
+      $('valuesRange').value = state.valuesRange;
+      // przy wyłączonym harmonogramie nie nadpisujemy wpisanej już daty
+      if (state.enabled || !$('firstAttempt').value) $('firstAttempt').value = state.firstAttempt;
+      $('timeZone').textContent = 'Strefa czasowa arkusza: ' + state.timeZone;
+      $('schedule').textContent = state.enabled
+        ? 'Dane za kolejny okres zostaną pobrane ' + formatDate(state.plannedAt) +
+          '. Próba będzie ponawiana codziennie do skutku lub do końca miesiąca.'
+        : 'Automatyczne pobieranie jest wyłączone.';
+      $('lastResult').textContent = state.lastResult ? 'Ostatni odczyt: ' + state.lastResult : '';
+    }
+
+    function setBusy(busy) {
+      $('update').disabled = busy;
+      $('enabled').disabled = busy;
+      // Zmiana ustawień harmonogramu wymaga wyłączenia i ponownego włączenia.
+      var locked = busy || (state && state.enabled);
+      ['keysRange', 'valuesRange', 'firstAttempt'].forEach(function (id) {
+        $(id).disabled = locked;
+      });
+    }
+
+    function call(name, argument) {
+      setBusy(true);
+      $('message').textContent = '';
+      var runner = google.script.run
+        .withSuccessHandler(function (newState) {
+          render(newState);
+          setBusy(false);
+        })
+        .withFailureHandler(function (error) {
+          // przełącznik wraca do faktycznego stanu, wpisane pola zostają
+          $('enabled').checked = !!(state && state.enabled);
+          $('message').textContent = error.message;
+          setBusy(false);
+        });
+      if (argument === undefined) runner[name]();
+      else runner[name](argument);
+    }
+
+    function readForm() {
+      return {
+        keysRange: $('keysRange').value,
+        valuesRange: $('valuesRange').value,
+        firstAttempt: $('firstAttempt').value
+      };
+    }
+
+    $('update').addEventListener('click', function () {
+      call('updateCurrentPeriod', readForm());
+    });
+
+    $('enabled').addEventListener('change', function () {
+      if (this.checked) call('enableSchedule', readForm());
+      else call('disableSchedule');
+    });
+
+    call('getPanelState');
+  </script>
+</body>
+</html>
