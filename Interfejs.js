@@ -37,17 +37,43 @@ function enableSchedule(form) {
     saveRanges_(state, form);
 
     var firstAttempt = String(form.firstAttempt || '');
-    var parts = parseWallTime_(firstAttempt);
-    if (!parts) throw new Error('Wybierz datę i godzinę pierwszej próby.');
-    if (toInstant_(firstAttempt).getTime() <= Date.now()) {
-      throw new Error('Data pierwszej próby musi być w przyszłości.');
-    }
+    checkFirstAttempt_(firstAttempt);
 
     state.enabled = true;
     state.firstAttempt = firstAttempt;
     scheduleAttempt_(state, firstAttempt);
     return getPanelState();
   });
+}
+
+/**
+ * Zmiana pól przy włączonym harmonogramie. Nowe zakresy zostaną użyte przy
+ * następnej próbie; nowa data zastępuje zaplanowaną próbę.
+ */
+function applySettings(form) {
+  return withLock_(function () {
+    var state = loadState_();
+    if (!state.enabled) return getPanelState();
+    saveRanges_(state, form);
+
+    var firstAttempt = String(form.firstAttempt || '');
+    // bez zmiany daty nie ruszamy zaplanowanej próby (np. ponowienia)
+    if (firstAttempt !== state.firstAttempt) {
+      checkFirstAttempt_(firstAttempt);
+      state.firstAttempt = firstAttempt;
+      scheduleAttempt_(state, firstAttempt);
+    } else {
+      saveState_(state);
+    }
+    return getPanelState();
+  });
+}
+
+function checkFirstAttempt_(firstAttempt) {
+  if (!parseWallTime_(firstAttempt)) throw new Error('Wybierz datę i godzinę pierwszej próby.');
+  if (toInstant_(firstAttempt).getTime() <= Date.now()) {
+    throw new Error('Data pierwszej próby musi być w przyszłości.');
+  }
 }
 
 /** Przełącznik OFF: usuwa wyzwalacz. */
@@ -67,12 +93,20 @@ function disableSchedule() {
 function updateCurrentPeriod(form) {
   return withLock_(function () {
     var state = loadState_();
-    saveRanges_(state, form);
-    saveState_(state);
+    var startedAt = new Date();
+    var period = Utilities.formatDate(startedAt, getTimeZone_(), 'yyyy-MM');
+    try {
+      saveRanges_(state, form);
+      saveState_(state);
+      var result = importPeriod_(state, period, true);
+    } catch (error) {
+      appendLog_(startedAt, 'Wymuszona', period, error.message);
+      state.lastResult = describeNow_() + ': okres ' + period + ', błąd: ' + error.message;
+      saveState_(state);
+      throw error;
+    }
 
-    var period = Utilities.formatDate(new Date(), getTimeZone_(), 'yyyy-MM');
-    var result = importPeriod_(state, period, true);
-
+    appendLog_(startedAt, 'Wymuszona', period, 'OK');
     state.lastResult = describeNow_() + ': okres ' + period + ', zaktualizowano ' +
       result.updated + ', dodano ' + result.added + '.';
     saveState_(state);

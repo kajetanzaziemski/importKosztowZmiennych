@@ -44,11 +44,16 @@
 
   <div class="note" id="schedule"></div>
   <div class="note gray" id="lastResult"></div>
+  <div class="note gray" id="saved" role="status"></div>
   <div id="message" role="alert"></div>
 
   <script>
     var $ = function (id) { return document.getElementById(id); };
     var state = null;
+    var FIELDS = ['keysRange', 'valuesRange', 'firstAttempt'];
+    var saveTimer = null;
+    var saving = false;
+    var changedWhileSaving = false;
 
     function formatDate(wallTime) {
       return wallTime.replace('T', ' ');
@@ -63,6 +68,11 @@
       $('valuesRange').value = state.valuesRange;
       // przy wyłączonym harmonogramie nie nadpisujemy wpisanej już daty
       if (state.enabled || !$('firstAttempt').value) $('firstAttempt').value = state.firstAttempt;
+      renderStatus();
+    }
+
+    // Tylko teksty; nie rusza pól, w których użytkownik może właśnie pisać.
+    function renderStatus() {
       $('timeZone').textContent = 'Strefa czasowa arkusza: ' + state.timeZone;
       $('schedule').textContent = state.enabled
         ? 'Dane za kolejny okres zostaną pobrane ' + formatDate(state.plannedAt) +
@@ -74,14 +84,14 @@
     function setBusy(busy) {
       $('update').disabled = busy;
       $('enabled').disabled = busy;
-      // Zmiana ustawień harmonogramu wymaga wyłączenia i ponownego włączenia.
-      var locked = busy || (state && state.enabled);
-      ['keysRange', 'valuesRange', 'firstAttempt'].forEach(function (id) {
-        $(id).disabled = locked;
+      FIELDS.forEach(function (id) {
+        $(id).disabled = busy;
       });
     }
 
     function call(name, argument) {
+      clearTimeout(saveTimer); // to wywołanie zastępuje oczekujący zapis
+      $('saved').textContent = '';
       setBusy(true);
       $('message').textContent = '';
       var runner = google.script.run
@@ -106,6 +116,49 @@
         firstAttempt: $('firstAttempt').value
       };
     }
+
+    // Zapis zmian przy ON. Pola zostają aktywne, a zapisy idą po kolei, żeby
+    // starsza wartość nie nadpisała nowszej.
+    function applyChanges() {
+      if (!state || !state.enabled) return;
+      if (saving) {
+        changedWhileSaving = true;
+        return;
+      }
+      saving = true;
+      $('saved').textContent = 'Zapisywanie…';
+      $('message').textContent = '';
+
+      function done() {
+        saving = false;
+        if (changedWhileSaving) {
+          changedWhileSaving = false;
+          applyChanges();
+        }
+      }
+
+      google.script.run
+        .withSuccessHandler(function (newState) {
+          state = newState;
+          renderStatus();
+          $('saved').textContent = state.enabled ? 'Zmiany zapisane.' : '';
+          done();
+        })
+        .withFailureHandler(function (error) {
+          $('saved').textContent = '';
+          $('message').textContent = 'Zmiany nie zostały zapisane: ' + error.message;
+          done();
+        })
+        .applySettings(readForm());
+    }
+
+    FIELDS.forEach(function (id) {
+      // opóźnienie: pole daty zgłasza zmianę po każdej wpisanej cyfrze
+      $(id).addEventListener('change', function () {
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(applyChanges, 800);
+      });
+    });
 
     $('update').addEventListener('click', function () {
       call('updateCurrentPeriod', readForm());

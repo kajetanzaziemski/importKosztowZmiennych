@@ -6,6 +6,8 @@
  */
 var TARGET_SHEET_NAME = 'Dane zebrane';
 var TARGET_HEADERS = ['Okres', 'Indeks asortymentu', 'Wartość'];
+var LOG_SHEET_NAME = 'Dziennik zbierania danych';
+var LOG_HEADERS = ['Data', 'Próba', 'Okres', 'Informacje'];
 var TRIGGER_HANDLER = 'runScheduledRead';
 var STATE_KEY = 'importState';
 
@@ -23,17 +25,25 @@ function runScheduledRead(e) {
     var planned = state.plannedAt;
     var period = planned.slice(0, 7);
     var day = parseWallTime_(state.firstAttempt).day;
+    // numer kolejnej automatycznej próby dla tego okresu
+    state.attempt = state.attemptPeriod === period ? state.attempt + 1 : 1;
+    state.attemptPeriod = period;
+    var attemptLabel = state.attempt === 1 ? 'Pierwsza' : state.attempt;
+
+    var startedAt = new Date();
     var next;
     try {
       var result = importPeriod_(state, period, false);
       next = nextMonthAttempt_(planned, day);
       state.lastResult = describeNow_() + ': okres ' + period + ', dodano ' + result.added + '.';
+      appendLog_(startedAt, attemptLabel, period, 'OK');
     } catch (error) {
       next = retryAttempt_(planned);
       var givingUp = next.slice(0, 7) !== period;
       if (givingUp) next = nextMonthAttempt_(planned, day);
       state.lastResult = describeNow_() + ': okres ' + period + ', błąd: ' + error.message +
         (givingUp ? ' Rezygnacja z tego okresu.' : '');
+      appendLog_(startedAt, attemptLabel, period, error.message);
     }
     scheduleAttempt_(state, next);
   });
@@ -115,8 +125,8 @@ function isError_(cell) {
 }
 
 function writeRows_(period, rows, upsert) {
-  var sheet = getTargetSheet_();
-  var periodDate = Utilities.parseDate(period + '-01', getTimeZone_(), 'yyyy-MM-dd');
+  var sheet = getSheetWithHeaders_(TARGET_SHEET_NAME, TARGET_HEADERS);
+  var periodDate = toPeriodDate_(period);
   var toAppend = rows;
   var updated = 0;
 
@@ -178,21 +188,41 @@ function findPeriodRows_(sheet, period) {
   return map;
 }
 
-/** Zwraca arkusz docelowy z nagłówkami, tworząc je w razie potrzeby. */
-function getTargetSheet_() {
+/** Zwraca arkusz z nagłówkami, tworząc jedno i drugie w razie potrzeby. */
+function getSheetWithHeaders_(name, headers) {
   var ss = SpreadsheetApp.getActive();
-  var sheet = ss.getSheetByName(TARGET_SHEET_NAME) || ss.insertSheet(TARGET_SHEET_NAME);
-  var header = sheet.getRange(1, 1, 1, 3);
-  var current = header.getValues()[0];
-  var matches = TARGET_HEADERS.every(function (name, i) {
-    return String(current[i]).trim() === name;
+  var sheet = ss.getSheetByName(name) || ss.insertSheet(name);
+  var current = sheet.getRange(1, 1, 1, headers.length).getValues()[0];
+  var matches = headers.every(function (header, i) {
+    return String(current[i]).trim() === header;
   });
   if (!matches) {
     // w pierwszym wierszu są dane: przesuwamy je w dół zamiast nadpisywać
     if (current.join('') !== '') sheet.insertRowBefore(1);
-    sheet.getRange(1, 1, 1, 3).setValues([TARGET_HEADERS]);
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
   }
   return sheet;
+}
+
+/**
+ * Dopisuje wiersz do dziennika. Błąd dziennika nie może przerwać harmonogramu
+ * ani zmienić wyniku odczytu, więc trafia tylko do logów skryptu.
+ */
+function appendLog_(date, attempt, period, info) {
+  try {
+    var sheet = getSheetWithHeaders_(LOG_SHEET_NAME, LOG_HEADERS);
+    var row = sheet.getLastRow() + 1;
+    if (row > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), 1);
+    sheet.getRange(row, 1, 1, 4)
+      .setNumberFormats([['yyyy-mm-dd hh:mm:ss', '@', 'yyyy-mm-dd', '@']])
+      .setValues([[date, String(attempt), toPeriodDate_(period), info]]);
+  } catch (error) {
+    console.error('Nie udało się zapisać dziennika: ' + error.message);
+  }
+}
+
+function toPeriodDate_(period) {
+  return Utilities.parseDate(period + '-01', getTimeZone_(), 'yyyy-MM-dd');
 }
 
 /** Zastępuje wyzwalacz jednorazowym na podany czas i zapisuje stan. */
@@ -266,10 +296,9 @@ function withLock_(action) {
   var lock = LockService.getDocumentLock();
   lock.waitLock(5 * 60 * 1000);
   try {
-    var result = action();
-    SpreadsheetApp.flush();
-    return result;
+    return action();
   } finally {
+    SpreadsheetApp.flush();
     lock.releaseLock();
   }
 }
