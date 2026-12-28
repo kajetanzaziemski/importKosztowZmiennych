@@ -205,15 +205,15 @@ function getSheetWithHeaders_(name, headers) {
 }
 
 /**
- * Dopisuje wiersz do dziennika. Błąd dziennika nie może przerwać harmonogramu
+ * Dodaje wiersz do dziennika tuż pod nagłówkami (najnowsze na górze). Błąd dziennika nie może przerwać harmonogramu
  * ani zmienić wyniku odczytu, więc trafia tylko do logów skryptu.
  */
 function appendLog_(date, attempt, period, info) {
   try {
     var sheet = getSheetWithHeaders_(LOG_SHEET_NAME, LOG_HEADERS);
-    var row = sheet.getLastRow() + 1;
-    if (row > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), 1);
-    sheet.getRange(row, 1, 1, 4)
+    sheet.insertRowAfter(1);
+    sheet.getRange(2, 1, 1, 4)
+      .clearFormat() // nowy wiersz może przejąć wygląd nagłówka
       .setNumberFormats([['yyyy-mm-dd hh:mm:ss', '@', 'yyyy-mm-dd', '@']])
       .setValues([[date, String(attempt), toPeriodDate_(period), info]]);
   } catch (error) {
